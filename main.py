@@ -1,6 +1,7 @@
 import datetime
 import json
 import os
+import time
 import feedparser
 from google import genai
 from google.genai import types
@@ -14,10 +15,9 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 client = genai.Client(api_key=GEMINI_API_KEY)
 
 HISTORY_FILE = "articles.json"
-MAX_BATCH_SIZE = 12  # 一括翻訳の安定性と文字数確保のバランス用
-MAX_DISPLAY_ARTICLES = 100
+MAX_BATCH_SIZE = 4  # 長文を途切れさせず確実に全文翻訳するためのバッチサイズ
+MAX_DISPLAY_ARTICLES = 20  # 画面に表示・保持する最新記事数
 
-# 総合メディアや専門サイトを含むすべてのフィード
 FEEDS = {
     "MLB.com (Mariners)": "https://www.mlb.com/mariners/feeds/news/rss.xml",
     "Lookout Landing": "https://www.lookoutlanding.com/rss/index.xml",
@@ -35,6 +35,8 @@ HEADERS = {
         " (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     )
 }
+
+JST = datetime.timezone(datetime.timedelta(hours=9))
 
 
 def load_history():
@@ -76,11 +78,11 @@ def extract_article_text(url, fallback_summary):
     if downloaded:
       text = trafilatura.extract(downloaded)
       if text and len(text) > 200:
-        # 最大3500文字に拡張 ＆ 文末（ピリオド）で綺麗にカット
-        if len(text) > 3500:
-          cut_text = text[:3500]
+        # 長文読解用に最大6,000文字まで抽出（文末ピリオドで綺麗にカット）
+        if len(text) > 6000:
+          cut_text = text[:6000]
           last_period = cut_text.rfind(".")
-          if last_period > 1800:
+          if last_period > 3000:
             return cut_text[: last_period + 1]
           return cut_text
         return text
@@ -89,38 +91,52 @@ def extract_article_text(url, fallback_summary):
   return fallback_summary
 
 
-def batch_translate_articles(articles_batch):
+def batch_translate_articles(articles_batch, recent_titles):
   batch_text = ""
   for i, art in enumerate(articles_batch, 1):
     batch_text += f"\n--- 記事ID: {i} ---\n"
+    batch_text += f"配信元: {art['site']}\n"
     batch_text += f"タイトル: {art['title']}\n"
     batch_text += f"本文: {art['content']}\n"
 
-  # 要約（ダイジェスト）形式を指定するプロンプトに変更
-  prompt = f"""
-あなたはMLB専門の翻訳者・編集者です。以下の複数（全{len(articles_batch)}件）の英語ニュース記事について、日本のマリナーズファン向けに「タイトル」と、本文の重要なポイントを簡潔にまとめた「日本語の要約（ダイジェスト）」を作成してください。
+  recent_titles_text = (
+      "\n".join([f"- {t}" for t in recent_titles])
+      if recent_titles
+      else "（なし）"
+  )
 
-【出力ルール】
-1. 各記事ごとに、必ず以下の形式（ID番号を含む）で出力してください。
+  prompt = f"""
+あなたはMLB専門の翻訳者・編集者です。以下の複数（全{len(articles_batch)}件）の英語ニュース記事について、重複を排除した上で、日本のマリナーズファン向けに「タイトル」と「本文」を省略なしの自然な日本語に全文翻訳してください。
+
+【重複排除の厳格ルール】
+1. 以下の「既に掲載済みの記事タイトル一覧」と同じ出来事・選手契約・試合結果を扱っている記事は、重複とみなして**出力から除外（スキップ）**してください。
+2. 今回の候補データ（記事ID 1〜{len(articles_batch)}）同士で同じニュースを取り扱っている場合も、**最も情報量が多く詳細な1記事だけを採用**し、残りは出力から除外してください。
+
+【既に掲載済みの記事タイトル一覧】
+{recent_titles_text}
+
+【出力フォーマット】
+採用した記事のみ、以下の形式で出力してください（除外した記事は何も出力しないでください）。
 [ARTICLE_START: 記事IDの数字]
 TITLE: （タイトルの自然な日本語訳）
 BODY:
-（本文の重要なポイントをスッキリまとめた日本語の要約・ダイジェスト。長すぎる場合は要点を凝縮し、絶対に途中で切れないように完結させてください）
+（本文の自然な日本語訳。要約や省略はせず、段落分けを活かして読みやすく丁寧に全文翻訳してください）
 [ARTICLE_END]
-2. 全記事を省略せず、入力された順番通りに出力してください。
 
-【翻訳・要約する記事データ】
+【翻訳候補の記事データ】
 {batch_text}
 """
 
   max_retries = 3
   for attempt in range(1, max_retries + 1):
     try:
-      # Gemini 3.1 Flash-Lite を指定
       response = client.models.generate_content(
           model="gemini-3.1-flash-lite",
           contents=prompt,
-          config=types.GenerateContentConfig(temperature=0.3),
+          config=types.GenerateContentConfig(
+              temperature=0.3,
+              max_output_tokens=16384,  # 長文出力が途中で切れないよう上限を明示的に拡張
+          ),
       )
       return response.text
     except Exception as e:
@@ -132,9 +148,9 @@ BODY:
         print("最大試行回数に達したため、今回はスキップします。")
   return ""
 
+
 def generate_html(articles_data):
-  jst = datetime.timezone(datetime.timedelta(hours=9))
-  now_str = datetime.datetime.now(jst).strftime("%Y年%m月%d日 %H:%M (JST)")
+  now_str = datetime.datetime.now(JST).strftime("%Y年%m月%d日 %H:%M (JST)")
 
   html_content = f"""<!DOCTYPE html>
 <html lang="ja">
@@ -144,15 +160,15 @@ def generate_html(articles_data):
     <title>SEA Mariners Daily Digest</title>
     <style>
         body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background-color: #f4f6f9; color: #333; margin: 0; padding: 20px; }}
-        .container {{ max-width: 800px; margin: 0 auto; }}
+        .container {{ max-width: 820px; margin: 0 auto; }}
         h1 {{ color: #0c2340; text-align: center; margin-bottom: 5px; }}
         .subtitle {{ text-align: center; color: #666; font-size: 0.9rem; margin-bottom: 30px; }}
-        .card {{ background: #fff; border-radius: 8px; padding: 20px; margin-bottom: 20px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); border-left: 5px solid #005c5c; }}
-        .meta-row {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }}
+        .card {{ background: #fff; border-radius: 8px; padding: 24px; margin-bottom: 24px; box-shadow: 0 2px 6px rgba(0,0,0,0.06); border-left: 5px solid #005c5c; }}
+        .meta-row {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }}
         .site-tag {{ display: inline-block; background: #0c2340; color: #fff; font-size: 0.75rem; padding: 3px 8px; border-radius: 4px; }}
         .date-tag {{ font-size: 0.8rem; color: #888; }}
-        .article-title {{ font-size: 1.15rem; font-weight: bold; color: #111; margin-bottom: 12px; line-height: 1.4; }}
-        .body-box {{ background: #f8f9fa; padding: 15px; border-radius: 6px; font-size: 0.95rem; line-height: 1.75; margin-bottom: 12px; color: #222; white-space: pre-wrap; max-height: 350px; overflow-y: auto; }}
+        .article-title {{ font-size: 1.2rem; font-weight: bold; color: #111; margin-bottom: 14px; line-height: 1.45; }}
+        .body-box {{ background: #f8f9fa; padding: 18px; border-radius: 6px; font-size: 0.96rem; line-height: 1.85; margin-bottom: 14px; color: #222; white-space: pre-wrap; max-height: 550px; overflow-y: auto; }}
         .link-btn {{ display: inline-block; font-size: 0.85rem; color: #005c5c; text-decoration: none; font-weight: bold; }}
         .link-btn:hover {{ text-decoration: underline; }}
     </style>
@@ -160,7 +176,7 @@ def generate_html(articles_data):
 <body>
     <div class="container">
         <h1>マリナーズ最新ニュース</h1>
-        <div class="subtitle">最終更新: {now_str} / 掲載件数: {len(articles_data)}件</div>
+        <div class="subtitle">最終更新: {now_str} / 厳選掲載: {len(articles_data)}件</div>
 """
 
   for art in articles_data:
@@ -198,7 +214,7 @@ def main():
 
   for site, url in FEEDS.items():
     feed = fetch_feed(url)
-    limit = 20 if "Mariners" in site or "Lookout" in site else 40
+    limit = 15 if "Mariners" in site or "Lookout" in site else 30
     for entry in feed.entries[:limit]:
       link = entry.get("link", "")
       if link and link not in seen_urls:
@@ -213,7 +229,7 @@ def main():
 
   target_articles = new_candidates[:MAX_BATCH_SIZE]
   print(
-      f"新着の未処理記事: {len(new_candidates)} 件中、今回処理するのは"
+      f"新着の未処理記事: {len(new_candidates)} 件中、今回チェック・翻訳するのは"
       f" {len(target_articles)} 件です。"
   )
 
@@ -233,13 +249,15 @@ def main():
         "content": body_text,
     })
 
-  print(
-      f"Geminiに {len(raw_articles)} 件を一括送信します（API消費: 1回のみ）..."
-  )
-  response_text = batch_translate_articles(raw_articles)
+  # 直近の保存済み記事タイトル（最大20件）を重複チェック用に渡す
+  recent_titles = [
+      art.get("jp_title", "") for art in history_articles[:MAX_DISPLAY_ARTICLES]
+  ]
 
-  jst = datetime.timezone(datetime.timedelta(hours=9))
-  added_time_str = datetime.datetime.now(jst).strftime("%m/%d %H:%M取得")
+  print(f"Geminiに {len(raw_articles)} 件を送信し、重複排除＆長文翻訳を実行します...")
+  response_text = batch_translate_articles(raw_articles, recent_titles)
+
+  added_time_str = datetime.datetime.now(JST).strftime("%m/%d %H:%M取得")
 
   newly_parsed = []
   blocks = response_text.split("[ARTICLE_START:")
@@ -272,7 +290,7 @@ def main():
       print(f"パース処理スキップ: {ex}")
       continue
 
-  print(f"新たに {len(newly_parsed)} 件の記事の翻訳が完了しました！")
+  print(f"重複除外後、新たに {len(newly_parsed)} 件の長文記事を追加しました！")
 
   updated_articles = (newly_parsed + history_articles)[:MAX_DISPLAY_ARTICLES]
   save_history(updated_articles)
