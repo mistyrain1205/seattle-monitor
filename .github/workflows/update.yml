@@ -2,10 +2,9 @@ name: Update MLB Digest
 
 on:
   schedule:
-    # UTCの 1時0分 と 6時0分 に実行 
-    # (＝ 日本時間の 10:00 と 15:00 になります)
-    - cron: '0 1,6 * * *'
-  workflow_dispatch: # 手動実行ボタンも残す場合
+    # 毎時 14分 と 44分 に実行（ラグ軽減＆サーバー混雑回避）
+    - cron: '14,44 * * * *'
+  workflow_dispatch:
 
 jobs:
   build:
