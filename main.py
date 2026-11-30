@@ -15,8 +15,8 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 client = genai.Client(api_key=GEMINI_API_KEY)
 
 HISTORY_FILE = "articles.json"
-MAX_BATCH_SIZE = 4  # 長文を途切れさせず確実に全文翻訳するためのバッチサイズ
-MAX_DISPLAY_ARTICLES = 20  # 画面に表示・保持する最新記事数
+MAX_BATCH_SIZE = 4
+MAX_DISPLAY_ARTICLES = 20
 
 FEEDS = {
     "MLB.com (Mariners)": "https://www.mlb.com/mariners/feeds/news/rss.xml",
@@ -78,7 +78,6 @@ def extract_article_text(url, fallback_summary):
     if downloaded:
       text = trafilatura.extract(downloaded)
       if text and len(text) > 200:
-        # 長文読解用に最大6,000文字まで抽出（文末ピリオドで綺麗にカット）
         if len(text) > 6000:
           cut_text = text[:6000]
           last_period = cut_text.rfind(".")
@@ -130,12 +129,13 @@ BODY:
   max_retries = 3
   for attempt in range(1, max_retries + 1):
     try:
+      # 最新の Gemini 3.8 Flash を指定
       response = client.models.generate_content(
-          model="gemini-3.1-flash-lite",
+          model="gemini-3.8-flash",
           contents=prompt,
           config=types.GenerateContentConfig(
               temperature=0.3,
-              max_output_tokens=16384,  # 長文出力が途中で切れないよう上限を明示的に拡張
+              max_output_tokens=16384,
           ),
       )
       return response.text
@@ -180,7 +180,7 @@ def generate_html(articles_data):
 """
 
   for art in articles_data:
-    added_date = art.get("added_at", "")
+    added_date = art.get("added_auth", art.get("added_at", ""))
     jp_body = art.get("jp_body", "")
     html_content += f"""
         <div class="card">
@@ -249,12 +249,14 @@ def main():
         "content": body_text,
     })
 
-  # 直近の保存済み記事タイトル（最大20件）を重複チェック用に渡す
   recent_titles = [
       art.get("jp_title", "") for art in history_articles[:MAX_DISPLAY_ARTICLES]
   ]
 
-  print(f"Geminiに {len(raw_articles)} 件を送信し、重複排除＆長文翻訳を実行します...")
+  print(
+      f"Gemini (3.8-flash) に {len(raw_articles)}"
+      " 件を送信し、重複排除＆長文翻訳を実行します..."
+  )
   response_text = batch_translate_articles(raw_articles, recent_titles)
 
   added_time_str = datetime.datetime.now(JST).strftime("%m/%d %H:%M取得")
