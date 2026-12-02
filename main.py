@@ -126,28 +126,32 @@ BODY:
 {batch_text}
 """
 
-  max_retries = 3
-  for attempt in range(1, max_retries + 1):
-    try:
-      # 最新の Gemini 3.8 Flash を指定
-      response = client.models.generate_content(
-          model="gemini-3.8-flash",
-          contents=prompt,
-          config=types.GenerateContentConfig(
-              temperature=0.3,
-              max_output_tokens=16384,
-          ),
-      )
-      return response.text
-    except Exception as e:
-      print(f"一括翻訳エラー (試行 {attempt}/{max_retries}): {e}")
-      if attempt < max_retries:
-        print("5秒後に自動で再試行します...")
-        time.sleep(5)
-      else:
-        print("最大試行回数に達したため、今回はスキップします。")
-  return ""
+  # 優先順に使用するモデルリスト（メインが503混雑時は自動で次へ切り替え）
+  models_to_try = ["gemini-3.8-flash", "gemini-3.1-flash-lite"]
 
+  for model_name in models_to_try:
+    for attempt in range(1, 3):  # 各モデル最大2回試行
+      try:
+        print(f"モデル [{model_name}] で翻訳を実行中 (試行 {attempt}/2)...")
+        response = client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                temperature=0.3,
+                max_output_tokens=16384,
+            ),
+        )
+        return response.text
+      except Exception as e:
+        print(f"[{model_name}] エラー (試行 {attempt}/2): {e}")
+        if attempt < 2:
+          time.sleep(5)
+    print(
+        f"[{model_name}] が混雑またはエラーのため、次の予備モデルに切り替えます..."
+    )
+
+  print("すべてのモデルで試行に失敗したため、今回はスキップします。")
+  return ""
 
 def generate_html(articles_data):
   now_str = datetime.datetime.now(JST).strftime("%Y年%m月%d日 %H:%M (JST)")
