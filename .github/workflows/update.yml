@@ -2,15 +2,17 @@ name: Update MLB Digest
 
 on:
   schedule:
-    # 毎時 14分 と 44分 に実行（ラグ軽減＆サーバー混雑回避）
     - cron: '14,44 * * * *'
-  workflow_dispatch:
+  workflow_dispatch: # 手動実行用ボタン
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    
+    # 💡超重要：GitHub Actionsからリポジトリへ書き込む権限を付与
     permissions:
       contents: write
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -35,5 +37,4 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git add index.html articles.json
-          git commit -m "Auto-update MLB digest" || exit 0
-          git push
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Auto-update news digest" && git push)
