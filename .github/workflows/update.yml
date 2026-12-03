@@ -2,7 +2,11 @@ name: Update MLB Digest
 
 on:
   schedule:
-    - cron: '14,44 * * * *'
+    # 日本時間の朝9時14分と、夕方18時14分に実行する例
+    - cron: '14 9 * * *'
+      timezone: 'Asia/Tokyo'
+    - cron: '14 18 * * *'
+      timezone: 'Asia/Tokyo'
   workflow_dispatch: # 手動実行用ボタン
 
 jobs:
