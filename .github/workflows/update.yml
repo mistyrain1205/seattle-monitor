@@ -2,18 +2,16 @@ name: Update MLB Digest
 
 on:
   schedule:
-    # 日本時間の朝9時14分と、夕方18時14分に実行する例
-    - cron: '14 9 * * *'
+    # 日本時間の朝7時17分と、夕方18時17分に実行（9時台の混雑・スキップ回避）
+    - cron: '17 7 * * *'
       timezone: 'Asia/Tokyo'
-    - cron: '14 18 * * *'
+    - cron: '17 15 * * *'
       timezone: 'Asia/Tokyo'
-  workflow_dispatch: # 手動実行用ボタン
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    
-    # 💡超重要：GitHub Actionsからリポジトリへ書き込む権限を付与
     permissions:
       contents: write
 
